@@ -37,7 +37,7 @@ unsigned long lastMsg = 0;
 
 // --- Impostazioni invio MQTT ---
 const unsigned long INTERVALLO_INVIO = 5000;  // millisecondi tra un invio e il successivo
-const bool USA_JSON = true;                   // true  = un solo messaggio JSON con tutti i valori
+const bool USA_JSON = false;                   // true  = un solo messaggio JSON con tutti i valori
                                               // false = un messaggio per ogni valore, su topic separati
 
 void callback(char* topic, byte* payload, unsigned int length) {
