@@ -4,6 +4,8 @@
 #include <DHT.h>
 #include <DHT_U.h>
 #include <MQUnifiedsensor.h>
+#include <WiFi.h>
+#include <PubSubClient.h>
 
 #define         Board                   ("Esp32")
 #define         Pin                     (25)  //Analog input 3 of your arduino
@@ -23,6 +25,43 @@ MQUnifiedsensor MQ2(Board, Voltage_Resolution, ADC_Bit_Resolution, Pin, Type);
 // Assegna un ID univoco al sensore
 Adafruit_ADXL345_Unified accel = Adafruit_ADXL345_Unified(12345);
 DHT_Unified dht(DHTPIN, DHTTYPE);
+
+const char* ssid = "ITS FANO";
+const char* password = "LabAcademy2020";
+const char* mqtt_server = "10.2.0.45";
+const int mqtt_port = 1883;
+
+WiFiClient espClient;
+PubSubClient client(espClient);
+unsigned long lastMsg = 0;
+
+// --- Impostazioni invio MQTT ---
+const unsigned long INTERVALLO_INVIO = 5000;  // millisecondi tra un invio e il successivo
+const bool USA_JSON = true;                   // true  = un solo messaggio JSON con tutti i valori
+                                              // false = un messaggio per ogni valore, su topic separati
+
+void callback(char* topic, byte* payload, unsigned int length) {
+  String msg;
+  for (unsigned int i = 0; i < length; i++) {
+    msg += (char)payload[i];
+  }
+  Serial.printf("Messaggio ricevuto [%s]: %s\n", topic, msg.c_str());
+}
+
+void reconnect() {
+  while (!client.connected()) {
+    Serial.print("Connessione MQTT...");
+    String clientId = "ESP32Client-" + String(random(0xffff), HEX);
+    if (client.connect(clientId.c_str())) {
+      Serial.println("connesso!");
+      client.subscribe("esp32/test/in");
+    } else {
+      Serial.printf("fallita (rc=%d), riprovo tra 5s\n", client.state());
+      delay(5000);
+    }
+  }
+}
+
 
 void setup(void) {
   Serial.begin(115200);
@@ -65,29 +104,91 @@ void setup(void) {
   accel.setRange(ADXL345_RANGE_16_G);
   Serial.println("ADXL345 pronto.");
   dht.begin();
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.printf("\nWiFi connesso, IP: %s\n", WiFi.localIP().toString().c_str());
+
+  client.setServer(mqtt_server, mqtt_port);
+  client.setCallback(callback);
+}
+
+// Converte un float in testo e lo pubblica sul topic indicato
+bool publishFloat(const char* topic, float value, int decimals = 1) {
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%.*f", decimals, value);
+  return client.publish(topic, buf);
 }
 
 void loop(void) {
   sensors_event_t event;
+
+  // --- Accelerometro ---
+  // Copio i valori in variabili: "event" viene riusato qui sotto e li sovrascriverebbe
   accel.getEvent(&event);
+  float ax = event.acceleration.x;
+  float ay = event.acceleration.y;
+  float az = event.acceleration.z;
 
+  Serial.print("X: "); Serial.print(ax); Serial.print(" m/s²  |  ");
+  Serial.print("Y: "); Serial.print(ay); Serial.print(" m/s²  |  ");
+  Serial.print("Z: "); Serial.print(az); Serial.println(" m/s²");
 
-  Serial.print("X: "); Serial.print(event.acceleration.x); Serial.print(" m/s²  |  ");
-  Serial.print("Y: "); Serial.print(event.acceleration.y); Serial.print(" m/s²  |  ");
-  Serial.print("Z: "); Serial.print(event.acceleration.z); Serial.println(" m/s²");
-  
+  // --- DHT11 ---
   dht.temperature().getEvent(&event);
-
-  Serial.print("Temperature: "); Serial.println(event.temperature);
+  float temp = event.temperature;
+  Serial.print("Temperature: "); Serial.println(temp);
 
   dht.humidity().getEvent(&event);
-  
-  Serial.print("Humidity: "); Serial.println(event.relative_humidity);
+  float hum = event.relative_humidity;
+  Serial.print("Humidity: "); Serial.println(hum);
 
+  // --- MQ-2: readSensor() restituisce la concentrazione in ppm ---
   MQ2.update(); // Update data, the arduino will read the voltage from the analog pin
   float correctionFactor = 0; // Optional environmental correction
-  MQ2.readSensor(false, correctionFactor); // Sensor will read PPM concentration using the model, a and b values set previously or from the setup
+  float ppm = MQ2.readSensor(false, correctionFactor);
   MQ2.serialDebug(); // Will print the table on the serial port
 
   delay(1000);
+  if (!client.connected()) {
+    reconnect();
+  }
+  client.loop();
+
+  // --- Invio MQTT ogni INTERVALLO_INVIO millisecondi ---
+  unsigned long now = millis();
+  if (now - lastMsg >= INTERVALLO_INVIO) {
+    lastMsg = now;
+
+    // Se una lettura non è valida salto l'invio: nel JSON finirebbe "nan" e non sarebbe più valido
+    if (isnan(temp) || isnan(hum) || !isfinite(ppm)) {
+      Serial.println("Lettura non valida, invio saltato");
+      return;
+    }
+
+    if (USA_JSON) {
+      // Un solo messaggio con tutti i valori
+      char payload[160];
+      snprintf(payload, sizeof(payload),
+               "{\"temp\":%.1f,\"hum\":%.1f,\"x\":%.2f,\"y\":%.2f,\"z\":%.2f,\"gas\":%.1f}",
+               temp, hum, ax, ay, az, ppm);
+
+      if (client.publish("esp32/sensori", payload)) {
+        Serial.printf("Pubblicato su esp32/sensori: %s\n", payload);
+      } else {
+        Serial.println("Publish fallita");
+      }
+    } else {
+      // Un messaggio per ogni valore, ognuno sul proprio topic
+      publishFloat("esp32/sensori/temperatura", temp, 1);
+      publishFloat("esp32/sensori/umidita", hum, 1);
+      publishFloat("esp32/sensori/gas", ppm, 1);
+      publishFloat("esp32/sensori/accel/x", ax, 2);
+      publishFloat("esp32/sensori/accel/y", ay, 2);
+      publishFloat("esp32/sensori/accel/z", az, 2);
+      Serial.println("Valori pubblicati sui topic esp32/sensori/...");
+    }
+  }
 }
