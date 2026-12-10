@@ -37,7 +37,7 @@ unsigned long lastMsg = 0;
 
 // --- Impostazioni invio MQTT ---
 const unsigned long INTERVALLO_INVIO = 5000;  // millisecondi tra un invio e il successivo
-const bool USA_JSON = false;                   // true  = un solo messaggio JSON con tutti i valori
+const bool USA_JSON = true;                   // true  = un solo messaggio JSON con tutti i valori
                                               // false = un messaggio per ogni valore, su topic separati
 
 void callback(char* topic, byte* payload, unsigned int length) {
@@ -175,7 +175,7 @@ void loop(void) {
                "{\"temp\":%.1f,\"hum\":%.1f,\"x\":%.2f,\"y\":%.2f,\"z\":%.2f,\"gas\":%.1f}",
                temp, hum, ax, ay, az, ppm);
 
-      if (client.publish("esp32/sensori", payload)) {
+      if (client.publish("sensori/", payload)) {
         Serial.printf("Pubblicato su esp32/sensori: %s\n", payload);
       } else {
         Serial.println("Publish fallita");
